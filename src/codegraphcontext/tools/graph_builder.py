@@ -51,6 +51,9 @@ class TreeSitterParser:
         elif self.language_name == 'ruby':
             from .languages.ruby import RubyTreeSitterParser
             self.language_specific_parser = RubyTreeSitterParser(self)
+        elif self.language_name == 'php':
+            from .languages.php import PhpTreeSitterParser
+            self.language_specific_parser = PhpTreeSitterParser(self)
 
 
     def parse(self, file_path: Path, is_dependency: bool = False, **kwargs) -> Dict:
@@ -85,7 +88,8 @@ class GraphBuilder:
             '.c': TreeSitterParser('c'),
             # '.h': TreeSitterParser('c'), # Need to write an algo for distinguishing C vs C++ headers
             '.java': TreeSitterParser('java'),
-            '.rb': TreeSitterParser('ruby')
+            '.rb': TreeSitterParser('ruby'),
+            '.php': TreeSitterParser('php')
         }
         self.create_schema()
 
@@ -186,7 +190,10 @@ class GraphBuilder:
         elif '.rb' in files_by_lang:
             from .languages import ruby as ruby_lang_module
             imports_map.update(ruby_lang_module.pre_scan_ruby(files_by_lang['.rb'], self.parsers['.rb']))
-            
+        elif '.php' in files_by_lang:
+            from .languages import php as php_lang_module
+            imports_map.update(php_lang_module.pre_scan_php(files_by_lang['.php'], self.parsers['.php']))
+
         return imports_map
 
     # Language-agnostic method
