@@ -200,58 +200,397 @@ class PhpTreeSitterParser:
 
     def _find_functions(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all function definitions and methods."""
-        # TODO: Implement
-        return []
+        functions = []
+        query = self.queries["functions"]
+        all_captures = list(query.captures(root_node))
+
+        captures_by_function = {}
+        for node, capture_name in all_captures:
+            if capture_name == 'function_node':
+                captures_by_function[id(node)] = {'node': node, 'name': None}
+
+        for node, capture_name in all_captures:
+            if capture_name == 'name':
+                for func_id, func_data in captures_by_function.items():
+                    func_node = func_data['node']
+                    if (node.start_byte >= func_node.start_byte and
+                        node.end_byte <= func_node.end_byte):
+                        captures_by_function[func_id]['name'] = self._get_node_text(node)
+                        break
+
+        for func_data in captures_by_function.values():
+            func_node = func_data['node']
+            name = func_data['name'] or '<anonymous>'
+
+            # Parse parameters
+            args = []
+            for child in func_node.children:
+                if child.type == 'formal_parameters':
+                    for param_child in child.children:
+                        if param_child.type == 'simple_parameter' or param_child.type == 'variadic_parameter':
+                            for var_node in param_child.children:
+                                if var_node.type == 'variable_name':
+                                    args.append(self._get_node_text(var_node))
+
+            context, context_type, _ = self._get_parent_context(func_node)
+            class_context = context if context_type in ('class_declaration', 'trait_declaration') else None
+            docstring = self._get_docstring(func_node)
+
+            functions.append({
+                "name": name,
+                "line_number": func_node.start_point[0] + 1,
+                "end_line": func_node.end_point[0] + 1,
+                "args": args,
+                "source": self._get_node_text(func_node),
+                "source_code": self._get_node_text(func_node),
+                "docstring": docstring,
+                "cyclomatic_complexity": self._calculate_complexity(func_node),
+                "context": context,
+                "context_type": context_type,
+                "class_context": class_context,
+                "decorators": [],
+                "lang": self.language_name,
+                "is_dependency": False,
+            })
+
+        return functions
 
     def _find_classes(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all class declarations."""
-        # TODO: Implement
-        return []
+        classes = []
+        query = self.queries["classes"]
+        all_captures = list(query.captures(root_node))
+
+        captures_by_class = {}
+        for node, capture_name in all_captures:
+            if capture_name == 'class':
+                captures_by_class[id(node)] = {'node': node, 'name': None}
+
+        for node, capture_name in all_captures:
+            if capture_name == 'name':
+                for class_id, class_data in captures_by_class.items():
+                    class_node = class_data['node']
+                    if (node.start_byte >= class_node.start_byte and
+                        node.end_byte <= class_node.end_byte):
+                        captures_by_class[class_id]['name'] = self._get_node_text(node)
+                        break
+
+        for class_data in captures_by_class.values():
+            class_node = class_data['node']
+            name = class_data['name']
+
+            if name:
+                bases = []
+                for child in class_node.children:
+                    if child.type == 'base_clause':
+                        for subchild in child.children:
+                            if subchild.type == 'name' or subchild.type == 'qualified_name':
+                                bases.append(self._get_node_text(subchild))
+                    elif child.type == 'class_interface_clause':
+                        for subchild in child.children:
+                            if subchild.type == 'name' or subchild.type == 'qualified_name':
+                                bases.append(self._get_node_text(subchild))
+
+                docstring = self._get_docstring(class_node)
+
+                classes.append({
+                    "name": name,
+                    "line_number": class_node.start_point[0] + 1,
+                    "end_line": class_node.end_point[0] + 1,
+                    "bases": bases,
+                    "source": self._get_node_text(class_node),
+                    "source_code": self._get_node_text(class_node),
+                    "docstring": docstring,
+                    "context": None,
+                    "decorators": [],
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return classes
 
     def _find_interfaces(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all interface declarations."""
-        # TODO: Implement
-        return []
+        interfaces = []
+        query = self.queries["interfaces"]
+        all_captures = list(query.captures(root_node))
+
+        captures_by_interface = {}
+        for node, capture_name in all_captures:
+            if capture_name == 'interface':
+                captures_by_interface[id(node)] = {'node': node, 'name': None}
+
+        for node, capture_name in all_captures:
+            if capture_name == 'name':
+                for iface_id, iface_data in captures_by_interface.items():
+                    iface_node = iface_data['node']
+                    if (node.start_byte >= iface_node.start_byte and
+                        node.end_byte <= iface_node.end_byte):
+                        captures_by_interface[iface_id]['name'] = self._get_node_text(node)
+                        break
+
+        for iface_data in captures_by_interface.values():
+            iface_node = iface_data['node']
+            name = iface_data['name']
+
+            if name:
+                docstring = self._get_docstring(iface_node)
+
+                interfaces.append({
+                    "name": name,
+                    "line_number": iface_node.start_point[0] + 1,
+                    "end_line": iface_node.end_point[0] + 1,
+                    "source": self._get_node_text(iface_node),
+                    "source_code": self._get_node_text(iface_node),
+                    "docstring": docstring,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return interfaces
 
     def _find_traits(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all trait declarations."""
-        # TODO: Implement
-        return []
+        traits = []
+        query = self.queries["traits"]
+        all_captures = list(query.captures(root_node))
+
+        captures_by_trait = {}
+        for node, capture_name in all_captures:
+            if capture_name == 'trait':
+                captures_by_trait[id(node)] = {'node': node, 'name': None}
+
+        for node, capture_name in all_captures:
+            if capture_name == 'name':
+                for trait_id, trait_data in captures_by_trait.items():
+                    trait_node = trait_data['node']
+                    if (node.start_byte >= trait_node.start_byte and
+                        node.end_byte <= trait_node.end_byte):
+                        captures_by_trait[trait_id]['name'] = self._get_node_text(node)
+                        break
+
+        for trait_data in captures_by_trait.values():
+            trait_node = trait_data['node']
+            name = trait_data['name']
+
+            if name:
+                docstring = self._get_docstring(trait_node)
+
+                traits.append({
+                    "name": name,
+                    "line_number": trait_node.start_point[0] + 1,
+                    "end_line": trait_node.end_point[0] + 1,
+                    "source": self._get_node_text(trait_node),
+                    "source_code": self._get_node_text(trait_node),
+                    "docstring": docstring,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return traits
 
     def _find_imports(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all use/require/include statements."""
-        # TODO: Implement
-        return []
+        imports = []
+        query = self.queries["imports"]
+        all_captures = list(query.captures(root_node))
+
+        captures_by_import = {}
+        for node, capture_name in all_captures:
+            if capture_name == 'import':
+                captures_by_import[id(node)] = {'node': node, 'path': None}
+
+        for node, capture_name in all_captures:
+            if capture_name == 'path':
+                for import_id, import_data in captures_by_import.items():
+                    import_node = import_data['node']
+                    if (node.start_byte >= import_node.start_byte and
+                        node.end_byte <= import_node.end_byte):
+                        captures_by_import[import_id]['path'] = self._get_node_text(node)
+                        break
+
+        for import_data in captures_by_import.values():
+            import_node = import_data['node']
+            path = import_data['path']
+
+            if path:
+                path = path.strip('\'"')
+
+                imports.append({
+                    "name": path,
+                    "full_import_name": self._get_node_text(import_node),
+                    "line_number": import_node.start_point[0] + 1,
+                    "alias": None,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return imports
 
     def _find_calls(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all function and method calls."""
-        # TODO: Implement
-        return []
+        calls = []
+        query = self.queries["calls"]
+
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'name':
+                name = self._get_node_text(node)
+
+                calls.append({
+                    "name": name,
+                    "full_name": name,
+                    "line_number": node.start_point[0] + 1,
+                    "args": [],
+                    "inferred_obj_type": None,
+                    "context": None,
+                    "class_context": None,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return calls
 
     def _find_variables(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all variable assignments."""
-        # TODO: Implement
-        return []
+        variables = []
+        query = self.queries["variables"]
+
+        captures_by_assignment = {}
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'name':
+                current = node.parent
+                while current and current.type != 'assignment_expression':
+                    current = current.parent
+                if current:
+                    assignment_id = id(current)
+                    if assignment_id not in captures_by_assignment:
+                        captures_by_assignment[assignment_id] = {'node': current, 'name': None, 'value': None}
+                    captures_by_assignment[assignment_id]['name'] = self._get_node_text(node)
+            elif capture_name == 'value':
+                current = node.parent
+                while current and current.type != 'assignment_expression':
+                    current = current.parent
+                if current:
+                    assignment_id = id(current)
+                    if assignment_id not in captures_by_assignment:
+                        captures_by_assignment[assignment_id] = {'node': current, 'name': None, 'value': None}
+                    captures_by_assignment[assignment_id]['value'] = self._get_node_text(node)
+
+        for var_data in captures_by_assignment.values():
+            name = var_data['name']
+            value = var_data['value']
+
+            if name:
+                variables.append({
+                    "name": name,
+                    "line_number": var_data['node'].start_point[0] + 1,
+                    "value": value,
+                    "type": "local",
+                    "context": None,
+                    "class_context": None,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return variables
 
     def _find_superglobals(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all superglobal access ($_GET, $_POST, etc.)."""
-        # TODO: Implement
-        return []
+        superglobals_found = []
+        query = self.queries["superglobals"]
+
+        seen = set()
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'name':
+                var_name = self._get_node_text(node)
+                if var_name in self.superglobals:
+                    key = (var_name, node.start_point[0] + 1)
+                    if key not in seen:
+                        seen.add(key)
+                        superglobals_found.append({
+                            "name": f"${var_name}",
+                            "line_number": node.start_point[0] + 1,
+                            "value": None,
+                            "type": "superglobal",
+                            "superglobal_name": var_name,
+                            "context": None,
+                            "class_context": None,
+                            "lang": self.language_name,
+                            "is_dependency": False,
+                        })
+
+        return superglobals_found
 
     def _find_global_declarations(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all 'global $var' declarations."""
-        # TODO: Implement
-        return []
+        globals_found = []
+        query = self.queries["global_declarations"]
+
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'name':
+                name = self._get_node_text(node)
+
+                globals_found.append({
+                    "name": name,
+                    "line_number": node.start_point[0] + 1,
+                    "value": None,
+                    "type": "global",
+                    "context": None,
+                    "class_context": None,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return globals_found
 
     def _find_variable_variables(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all variable variable patterns ($$var)."""
-        # TODO: Implement
-        return []
+        dynamic_vars = []
+        query = self.queries["variable_variables"]
+
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'name':
+                name = self._get_node_text(node)
+
+                dynamic_vars.append({
+                    "name": f"$${name}",
+                    "line_number": node.start_point[0] + 1,
+                    "value": None,
+                    "type": "dynamic",
+                    "is_dynamic": True,
+                    "context": None,
+                    "class_context": None,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return dynamic_vars
 
     def _find_trait_uses(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all 'use TraitName' declarations inside classes."""
-        # TODO: Implement
-        return []
+        trait_uses = []
+        query = self.queries["trait_uses"]
+
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'use_decl':
+                trait_name = None
+                for n, c in query.captures(node):
+                    if c == 'trait_name':
+                        trait_name = self._get_node_text(n)
+                        break
+
+                if trait_name:
+                    context, context_type, _ = self._get_parent_context(node, ('class_declaration',))
+                    if context:
+                        trait_uses.append({
+                            "class": context,
+                            "trait": trait_name,
+                            "line_number": node.start_point[0] + 1,
+                            "lang": self.language_name,
+                            "is_dependency": False,
+                        })
+
+        return trait_uses
 
 
 def pre_scan_php(files: list[Path], parser_wrapper) -> dict:
