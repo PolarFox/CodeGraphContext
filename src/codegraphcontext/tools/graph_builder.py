@@ -336,6 +336,21 @@ class GraphBuilder:
                         MERGE (f)-[r:IMPORTS]->(m)
                         SET r += $props
                     """, file_path=file_path_str, module_name=module_name, props=rel_props)
+                elif lang == 'php':
+                    # PHP-specific logic with import_type
+                    import_type = imp.get('import_type', 'unknown')
+                    rel_props = {'import_type': import_type}
+                    if imp.get('alias'):
+                        rel_props['alias'] = imp.get('alias')
+                    if imp.get('full_import_name'):
+                        rel_props['full_import_name'] = imp.get('full_import_name')
+
+                    session.run("""
+                        MATCH (f:File {path: $file_path})
+                        MERGE (m:Module {name: $module_name})
+                        MERGE (f)-[r:IMPORTS]->(m)
+                        SET r += $props
+                    """, file_path=file_path_str, module_name=imp.get('name'), props=rel_props)
                 else:
                     # Existing logic for Python (and other languages)
                     set_clauses = ["m.alias = $alias"]
@@ -373,6 +388,35 @@ class GraphBuilder:
                 class_name=inc["class"],
                 file_path=file_path_str,
                 module_name=inc["module"])
+
+            # --- NEW: Variable READS relationships (PHP) ---
+            for var_read in file_data.get('variable_reads', []):
+                var_name = var_read['name']
+                line_number = var_read['line_number']
+                context = var_read.get('context')
+
+                # Create Variable node if it doesn't exist (handles undefined globals)
+                session.run("""
+                    MERGE (v:Variable {name: $name})
+                    ON CREATE SET v.is_external = true, v.lang = $lang
+                """, name=var_name, lang=file_data.get('lang'))
+
+                # Create READS relationship from context (Function/File) to Variable
+                if context:
+                    session.run("""
+                        MATCH (fn:Function {name: $context, file_path: $file_path})
+                        MATCH (v:Variable {name: $var_name})
+                        MERGE (fn)-[:READS {line_number: $line_number}]->(v)
+                    """, context=context, file_path=file_path_str,
+                         var_name=var_name, line_number=line_number)
+                else:
+                    # Top-level read - File reads Variable
+                    session.run("""
+                        MATCH (f:File {path: $file_path})
+                        MATCH (v:Variable {name: $var_name})
+                        MERGE (f)-[:READS {line_number: $line_number}]->(v)
+                    """, file_path=file_path_str, var_name=var_name,
+                         line_number=line_number)
 
             # Class inheritance is handled in a separate pass after all files are processed.
             # Function calls are also handled in a separate pass after all files are processed.

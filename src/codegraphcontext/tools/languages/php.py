@@ -34,23 +34,23 @@ PHP_QUERIES = {
             (namespace_use_clause
                 (qualified_name) @path
             )
-        ) @import
+        ) @use_import
 
         (require_expression
             (_) @path
-        ) @import
+        ) @require_import
 
         (require_once_expression
             (_) @path
-        ) @import
+        ) @require_once_import
 
         (include_expression
             (_) @path
-        ) @import
+        ) @include_import
 
         (include_once_expression
             (_) @path
-        ) @import
+        ) @include_once_import
     """,
     "calls": """
         (function_call_expression
@@ -70,6 +70,11 @@ PHP_QUERIES = {
             left: (variable_name) @name
             right: (_) @value
         )
+    """,
+    "variable_reads": """
+        (variable_name
+            (name) @name
+        ) @var_read
     """,
     "superglobals": """
         (variable_name
@@ -93,6 +98,17 @@ PHP_QUERIES = {
         (use_declaration
             (name) @trait_name
         ) @use_decl
+    """,
+    "top_level_statements": """
+        (program (expression_statement) @stmt)
+        (program (echo_statement) @stmt)
+        (program (try_statement) @stmt)
+        (program (foreach_statement) @stmt)
+        (program (for_statement) @stmt)
+        (program (while_statement) @stmt)
+        (program (if_statement) @stmt)
+        (program (do_statement) @stmt)
+        (program (switch_statement) @stmt)
     """,
 }
 
@@ -183,6 +199,9 @@ class PhpTreeSitterParser:
         global_declarations = self._find_global_declarations(root_node)
         variable_variables = self._find_variable_variables(root_node)
         trait_uses = self._find_trait_uses(root_node)
+        variable_reads = self._find_variable_reads(root_node)
+        top_level_statements = self._find_top_level_statements(root_node)
+        entrypoint_info = self._find_entrypoint_info(root_node)
 
         return {
             "file_path": str(file_path),
@@ -196,6 +215,9 @@ class PhpTreeSitterParser:
             "is_dependency": is_dependency,
             "lang": self.language_name,
             "trait_uses": trait_uses,
+            "variable_reads": variable_reads,
+            "top_level_statements": top_level_statements,
+            "is_entrypoint": entrypoint_info["is_entrypoint"],
         }
 
     def _find_functions(self, root_node: Any) -> list[Dict[str, Any]]:
@@ -395,10 +417,23 @@ class PhpTreeSitterParser:
         query = self.queries["imports"]
         all_captures = list(query.captures(root_node))
 
+        # Map capture names to import types
+        import_type_map = {
+            'use_import': 'use',
+            'require_import': 'require',
+            'require_once_import': 'require_once',
+            'include_import': 'include',
+            'include_once_import': 'include_once',
+        }
+
         captures_by_import = {}
         for node, capture_name in all_captures:
-            if capture_name == 'import':
-                captures_by_import[id(node)] = {'node': node, 'path': None}
+            if capture_name in import_type_map:
+                captures_by_import[id(node)] = {
+                    'node': node,
+                    'path': None,
+                    'import_type': import_type_map[capture_name]
+                }
 
         for node, capture_name in all_captures:
             if capture_name == 'path':
@@ -412,6 +447,7 @@ class PhpTreeSitterParser:
         for import_data in captures_by_import.values():
             import_node = import_data['node']
             path = import_data['path']
+            import_type = import_data['import_type']
 
             if path:
                 path = path.strip('\'"')
@@ -421,6 +457,7 @@ class PhpTreeSitterParser:
                     "full_import_name": self._get_node_text(import_node),
                     "line_number": import_node.start_point[0] + 1,
                     "alias": None,
+                    "import_type": import_type,
                     "lang": self.language_name,
                     "is_dependency": False,
                 })
@@ -565,6 +602,117 @@ class PhpTreeSitterParser:
                 })
 
         return dynamic_vars
+
+    def _find_variable_reads(self, root_node: Any) -> list[Dict[str, Any]]:
+        """Find all variable reads (usages), excluding writes."""
+        variable_reads = []
+        query = self.queries["variable_reads"]
+        seen = set()
+
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'name':
+                var_name = self._get_node_text(node)
+
+                # Skip superglobals - they're handled separately
+                if var_name in self.superglobals:
+                    continue
+
+                # Find the variable_name node (parent of name node)
+                var_node = node.parent
+                if not var_node or var_node.type != 'variable_name':
+                    continue
+
+                # Check if this is a write (left side of assignment)
+                parent = var_node.parent
+                is_write = False
+                if parent and parent.type == 'assignment_expression':
+                    # Check if this variable is on the left side
+                    left_child = parent.child_by_field_name('left')
+                    if left_child and var_node.start_byte >= left_child.start_byte and var_node.end_byte <= left_child.end_byte:
+                        is_write = True
+
+                # Skip if it's a write or global declaration
+                if is_write:
+                    continue
+
+                # Check if it's in a global declaration (also skip)
+                curr = var_node.parent
+                while curr:
+                    if curr.type == 'global_declaration':
+                        is_write = True
+                        break
+                    curr = curr.parent
+
+                if is_write:
+                    continue
+
+                # Deduplicate by location
+                key = (var_name, var_node.start_point[0] + 1, var_node.start_point[1])
+                if key in seen:
+                    continue
+                seen.add(key)
+
+                # Get context
+                context, context_type, _ = self._get_parent_context(var_node)
+                class_context = context if context_type in ('class_declaration', 'trait_declaration') else None
+
+                variable_reads.append({
+                    "name": f"${var_name}",
+                    "line_number": var_node.start_point[0] + 1,
+                    "type": "read",
+                    "context": context,
+                    "context_type": context_type,
+                    "class_context": class_context,
+                    "lang": self.language_name,
+                    "is_dependency": False,
+                })
+
+        return variable_reads
+
+    def _find_top_level_statements(self, root_node: Any) -> list[Dict[str, Any]]:
+        """Find all top-level executable statements."""
+        statements = []
+        query = self.queries["top_level_statements"]
+
+        for node, capture_name in query.captures(root_node):
+            if capture_name == 'stmt':
+                statements.append({
+                    "type": node.type,
+                    "line_number": node.start_point[0] + 1,
+                    "end_line": node.end_point[0] + 1,
+                    "source": self._get_node_text(node),
+                    "lang": self.language_name,
+                })
+
+        return statements
+
+    def _find_entrypoint_info(self, root_node: Any) -> Dict[str, Any]:
+        """Detect if file is an entrypoint (has executable top-level code)."""
+        top_level_statements = self._find_top_level_statements(root_node)
+
+        # Count meaningful statements (exclude simple assignments and function definitions)
+        meaningful_count = 0
+        for stmt in top_level_statements:
+            # Expression statements could be function calls, instantiations, etc.
+            # Try/catch, loops, conditionals are definitely meaningful
+            if stmt['type'] in ('try_statement', 'foreach_statement', 'for_statement',
+                               'while_statement', 'if_statement', 'do_statement',
+                               'switch_statement', 'echo_statement'):
+                meaningful_count += 1
+            elif stmt['type'] == 'expression_statement':
+                # Check if it's not just a simple assignment
+                # This is a heuristic - if source contains function calls or new keyword, count it
+                source = stmt['source'].lower()
+                if '(' in source or 'new ' in source or '->' in source or '::' in source:
+                    meaningful_count += 1
+
+        is_entrypoint = meaningful_count > 0
+
+        return {
+            "is_entrypoint": is_entrypoint,
+            "top_level_statement_count": len(top_level_statements),
+            "meaningful_statement_count": meaningful_count,
+        }
 
     def _find_trait_uses(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all 'use TraitName' declarations inside classes."""
