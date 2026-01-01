@@ -607,7 +607,7 @@ class PhpTreeSitterParser:
         """Find reads of GLOBAL variables only (not local variables)."""
         variable_reads = []
 
-        # First, collect all global variable names
+        # First, collect all global variable names (without $ prefix for comparison)
         global_var_names = set()
 
         # 1. Variables declared with 'global' keyword
@@ -615,6 +615,8 @@ class PhpTreeSitterParser:
         for node, capture_name in global_decl_query.captures(root_node):
             if capture_name == 'name':
                 var_name = self._get_node_text(node)
+                # Remove $ prefix if present for consistent comparison
+                var_name = var_name.lstrip('$')
                 global_var_names.add(var_name)
 
         # 2. Top-level variable assignments (variables defined at file scope)
@@ -625,6 +627,8 @@ class PhpTreeSitterParser:
                 context, _, _ = self._get_parent_context(node)
                 if context is None:
                     var_name = self._get_node_text(node)
+                    # Remove $ prefix if present for consistent comparison
+                    var_name = var_name.lstrip('$')
                     global_var_names.add(var_name)
 
         # Now find reads of only these global variables
