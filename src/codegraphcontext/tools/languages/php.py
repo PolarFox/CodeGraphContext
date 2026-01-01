@@ -604,14 +604,40 @@ class PhpTreeSitterParser:
         return dynamic_vars
 
     def _find_variable_reads(self, root_node: Any) -> list[Dict[str, Any]]:
-        """Find all variable reads (usages), excluding writes."""
+        """Find reads of GLOBAL variables only (not local variables)."""
         variable_reads = []
+
+        # First, collect all global variable names
+        global_var_names = set()
+
+        # 1. Variables declared with 'global' keyword
+        global_decl_query = self.queries["global_declarations"]
+        for node, capture_name in global_decl_query.captures(root_node):
+            if capture_name == 'name':
+                var_name = self._get_node_text(node)
+                global_var_names.add(var_name)
+
+        # 2. Top-level variable assignments (variables defined at file scope)
+        var_query = self.queries["variables"]
+        for node, capture_name in var_query.captures(root_node):
+            if capture_name == 'name':
+                # Check if this is at the top level (no function/class context)
+                context, _, _ = self._get_parent_context(node)
+                if context is None:
+                    var_name = self._get_node_text(node)
+                    global_var_names.add(var_name)
+
+        # Now find reads of only these global variables
         query = self.queries["variable_reads"]
         seen = set()
 
         for node, capture_name in query.captures(root_node):
             if capture_name == 'name':
                 var_name = self._get_node_text(node)
+
+                # ONLY track reads of global variables
+                if var_name not in global_var_names:
+                    continue
 
                 # Skip superglobals - they're handled separately
                 if var_name in self.superglobals:
