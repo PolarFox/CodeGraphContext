@@ -389,35 +389,6 @@ class GraphBuilder:
                 file_path=file_path_str,
                 module_name=inc["module"])
 
-            # --- NEW: Variable READS relationships (PHP) ---
-            for var_read in file_data.get('variable_reads', []):
-                var_name = var_read['name']
-                line_number = var_read['line_number']
-                context = var_read.get('context')
-
-                # Create Variable node if it doesn't exist (handles undefined globals)
-                session.run("""
-                    MERGE (v:Variable {name: $name})
-                    ON CREATE SET v.is_external = true, v.lang = $lang
-                """, name=var_name, lang=file_data.get('lang'))
-
-                # Create READS relationship from context (Function/File) to Variable
-                if context:
-                    session.run("""
-                        MATCH (fn:Function {name: $context, file_path: $file_path})
-                        MATCH (v:Variable {name: $var_name})
-                        MERGE (fn)-[:READS {line_number: $line_number}]->(v)
-                    """, context=context, file_path=file_path_str,
-                         var_name=var_name, line_number=line_number)
-                else:
-                    # Top-level read - File reads Variable
-                    session.run("""
-                        MATCH (f:File {path: $file_path})
-                        MATCH (v:Variable {name: $var_name})
-                        MERGE (f)-[:READS {line_number: $line_number}]->(v)
-                    """, file_path=file_path_str, var_name=var_name,
-                         line_number=line_number)
-
             # Class inheritance is handled in a separate pass after all files are processed.
             # Function calls are also handled in a separate pass after all files are processed.
 

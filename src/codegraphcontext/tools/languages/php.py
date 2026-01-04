@@ -65,17 +65,6 @@ PHP_QUERIES = {
             name: (name) @name
         )
     """,
-    "variables": """
-        (assignment_expression
-            left: (variable_name) @name
-            right: (_) @value
-        )
-    """,
-    "variable_reads": """
-        (variable_name
-            (name) @name
-        ) @var_read
-    """,
     "superglobals": """
         (variable_name
             (name) @name
@@ -85,11 +74,6 @@ PHP_QUERIES = {
         (global_declaration
             (variable_name) @name
         ) @global_decl
-    """,
-    "variable_variables": """
-        (dynamic_variable_name
-            (variable_name) @name
-        ) @dynamic_var
     """,
     "comments": """
         (comment) @comment
@@ -194,12 +178,9 @@ class PhpTreeSitterParser:
         traits = self._find_traits(root_node)
         imports = self._find_imports(root_node)
         function_calls = self._find_calls(root_node)
-        variables = self._find_variables(root_node)
         superglobals = self._find_superglobals(root_node)
         global_declarations = self._find_global_declarations(root_node)
-        variable_variables = self._find_variable_variables(root_node)
         trait_uses = self._find_trait_uses(root_node)
-        variable_reads = self._find_variable_reads(root_node)
         top_level_statements = self._find_top_level_statements(root_node)
         entrypoint_info = self._find_entrypoint_info(root_node)
 
@@ -209,13 +190,12 @@ class PhpTreeSitterParser:
             "classes": classes,
             "interfaces": interfaces,
             "traits": traits,
-            "variables": variables + superglobals + global_declarations + variable_variables,
+            "variables": superglobals + global_declarations,
             "imports": imports,
             "function_calls": function_calls,
             "is_dependency": is_dependency,
             "lang": self.language_name,
             "trait_uses": trait_uses,
-            "variable_reads": variable_reads,
             "top_level_statements": top_level_statements,
             "is_entrypoint": entrypoint_info["is_entrypoint"],
         }
@@ -487,50 +467,6 @@ class PhpTreeSitterParser:
 
         return calls
 
-    def _find_variables(self, root_node: Any) -> list[Dict[str, Any]]:
-        """Find all variable assignments."""
-        variables = []
-        query = self.queries["variables"]
-
-        captures_by_assignment = {}
-        for node, capture_name in query.captures(root_node):
-            if capture_name == 'name':
-                current = node.parent
-                while current and current.type != 'assignment_expression':
-                    current = current.parent
-                if current:
-                    assignment_id = id(current)
-                    if assignment_id not in captures_by_assignment:
-                        captures_by_assignment[assignment_id] = {'node': current, 'name': None, 'value': None}
-                    captures_by_assignment[assignment_id]['name'] = self._get_node_text(node)
-            elif capture_name == 'value':
-                current = node.parent
-                while current and current.type != 'assignment_expression':
-                    current = current.parent
-                if current:
-                    assignment_id = id(current)
-                    if assignment_id not in captures_by_assignment:
-                        captures_by_assignment[assignment_id] = {'node': current, 'name': None, 'value': None}
-                    captures_by_assignment[assignment_id]['value'] = self._get_node_text(node)
-
-        for var_data in captures_by_assignment.values():
-            name = var_data['name']
-            value = var_data['value']
-
-            if name:
-                variables.append({
-                    "name": name,
-                    "line_number": var_data['node'].start_point[0] + 1,
-                    "value": value,
-                    "type": "local",
-                    "context": None,
-                    "class_context": None,
-                    "lang": self.language_name,
-                    "is_dependency": False,
-                })
-
-        return variables
-
     def _find_superglobals(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all superglobal access ($_GET, $_POST, etc.)."""
         superglobals_found = []
@@ -579,125 +515,6 @@ class PhpTreeSitterParser:
                 })
 
         return globals_found
-
-    def _find_variable_variables(self, root_node: Any) -> list[Dict[str, Any]]:
-        """Find all variable variable patterns ($$var)."""
-        dynamic_vars = []
-        query = self.queries["variable_variables"]
-
-        for node, capture_name in query.captures(root_node):
-            if capture_name == 'name':
-                name = self._get_node_text(node)
-
-                dynamic_vars.append({
-                    "name": f"$${name}",
-                    "line_number": node.start_point[0] + 1,
-                    "value": None,
-                    "type": "dynamic",
-                    "is_dynamic": True,
-                    "context": None,
-                    "class_context": None,
-                    "lang": self.language_name,
-                    "is_dependency": False,
-                })
-
-        return dynamic_vars
-
-    def _find_variable_reads(self, root_node: Any) -> list[Dict[str, Any]]:
-        """Find reads of GLOBAL variables only (not local variables)."""
-        variable_reads = []
-
-        # First, collect all global variable names (without $ prefix for comparison)
-        global_var_names = set()
-
-        # 1. Variables declared with 'global' keyword
-        global_decl_query = self.queries["global_declarations"]
-        for node, capture_name in global_decl_query.captures(root_node):
-            if capture_name == 'name':
-                var_name = self._get_node_text(node)
-                # Remove $ prefix if present for consistent comparison
-                var_name = var_name.lstrip('$')
-                global_var_names.add(var_name)
-
-        # 2. Top-level variable assignments (variables defined at file scope)
-        var_query = self.queries["variables"]
-        for node, capture_name in var_query.captures(root_node):
-            if capture_name == 'name':
-                # Check if this is at the top level (no function/class context)
-                context, _, _ = self._get_parent_context(node)
-                if context is None:
-                    var_name = self._get_node_text(node)
-                    # Remove $ prefix if present for consistent comparison
-                    var_name = var_name.lstrip('$')
-                    global_var_names.add(var_name)
-
-        # Now find reads of only these global variables
-        query = self.queries["variable_reads"]
-        seen = set()
-
-        for node, capture_name in query.captures(root_node):
-            if capture_name == 'name':
-                var_name = self._get_node_text(node)
-
-                # ONLY track reads of global variables
-                if var_name not in global_var_names:
-                    continue
-
-                # Skip superglobals - they're handled separately
-                if var_name in self.superglobals:
-                    continue
-
-                # Find the variable_name node (parent of name node)
-                var_node = node.parent
-                if not var_node or var_node.type != 'variable_name':
-                    continue
-
-                # Check if this is a write (left side of assignment)
-                parent = var_node.parent
-                is_write = False
-                if parent and parent.type == 'assignment_expression':
-                    # Check if this variable is on the left side
-                    left_child = parent.child_by_field_name('left')
-                    if left_child and var_node.start_byte >= left_child.start_byte and var_node.end_byte <= left_child.end_byte:
-                        is_write = True
-
-                # Skip if it's a write or global declaration
-                if is_write:
-                    continue
-
-                # Check if it's in a global declaration (also skip)
-                curr = var_node.parent
-                while curr:
-                    if curr.type == 'global_declaration':
-                        is_write = True
-                        break
-                    curr = curr.parent
-
-                if is_write:
-                    continue
-
-                # Deduplicate by location
-                key = (var_name, var_node.start_point[0] + 1, var_node.start_point[1])
-                if key in seen:
-                    continue
-                seen.add(key)
-
-                # Get context
-                context, context_type, _ = self._get_parent_context(var_node)
-                class_context = context if context_type in ('class_declaration', 'trait_declaration') else None
-
-                variable_reads.append({
-                    "name": f"${var_name}",
-                    "line_number": var_node.start_point[0] + 1,
-                    "type": "read",
-                    "context": context,
-                    "context_type": context_type,
-                    "class_context": class_context,
-                    "lang": self.language_name,
-                    "is_dependency": False,
-                })
-
-        return variable_reads
 
     def _find_top_level_statements(self, root_node: Any) -> list[Dict[str, Any]]:
         """Find all top-level executable statements."""
